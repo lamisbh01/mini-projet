@@ -18,7 +18,7 @@ import time
 import bcrypt
 import mysql.connector
 import serial  # pyserial
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 
 
@@ -179,9 +179,23 @@ class ArduinoLink:
 # =====================================================================
 # 4. API FLASK : une route par fonction de l'objet `api` du front-end
 # =====================================================================
-app = Flask(__name__)
-CORS(app)  # autorise le front-end (autre port / fichier local) a appeler l'API
+# Frontend: ../tempalate/
+FRONTEND_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "tempalate")
+)
 
+app = Flask(
+    __name__,
+    static_folder=FRONTEND_DIR,
+    static_url_path=""
+)
+
+CORS(app)
+
+
+@app.get("/")
+def home():
+    return send_from_directory(FRONTEND_DIR, "index.html")
 
 # ------------------------------------------------------------------
 # Arduino

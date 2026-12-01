@@ -13,7 +13,7 @@
    1. DATA LAYER (calls the Python API)
    ===================================================== */
 
-const API_URL = "http://localhost:5000/api";
+const API_URL = "/api";
 
 // One helper for every request: sends JSON, returns JSON,
 // and turns {"error": "..."} answers into a normal JavaScript Error.
