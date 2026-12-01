@@ -1,210 +1,112 @@
 /* =====================================================
    PARKING INTELLIGENT - front-end
 
-   1) Data layer  : fake API stored in localStorage
+   1) Data layer  : calls the Python API (back/app.py) with fetch()
    2) Helpers     : formatting and tariff calculation
    3) Interface   : DOM rendering and events
 
-   When the Python API is ready, only part 1 changes:
-   replace the body of each api function with a fetch() call.
+   The Python server must be running (python app.py in the back folder).
    ===================================================== */
 
 
 /* =====================================================
-   1. DATA LAYER (fake API)
+   1. DATA LAYER (calls the Python API)
    ===================================================== */
 
-const STORAGE_KEY = "parking-db";
+const API_URL = "http://localhost:5000/api";
 
-function defaultDb() {
-  const places = [];
-  for (let i = 1; i <= 8; i++) {
-    // status: "free" | "reserved" | "occupied"
-    places.push({ id: i, number: "A" + i, status: "free", user: null, since: null });
-  }
-  return {
-    users: [
-      { id: 1, username: "admin", password: "admin123", role: "admin" },
-      { id: 2, username: "client", password: "client123", role: "client" },
-    ],
-    places: places,
-    tariff: 2,        // TND per hour
-    history: [],      // finished parking sessions
-    gateLog: [],      // gate events
-    nextId: 100,
-  };
-}
-
-function loadDb() {
+// One helper for every request: sends JSON, returns JSON,
+// and turns {"error": "..."} answers into a normal JavaScript Error.
+async function request(method, path, body) {
+  let response;
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) return JSON.parse(saved);
-  } catch (e) { /* ignore and use default */ }
-  return defaultDb();
-}
-
-function saveDb(db) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-}
-
-function logGate(db, text) {
-  db.gateLog.unshift({ time: Date.now(), text: text });
-  db.gateLog = db.gateLog.slice(0, 20);
+    response = await fetch(API_URL + path, {
+      method: method,
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new Error("Serveur injoignable. Lancez python app.py dans le dossier back.");
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw new Error((data && data.error) || "Erreur du serveur.");
+  return data;
 }
 
 const api = {
   /* ----- Connexion sécurisée ----- */
-  async login(username, password) {
-    const db = loadDb();
-    const user = db.users.find(u => u.username === username && u.password === password);
-    if (!user) throw new Error("Identifiants incorrects.");
-    return { username: user.username, role: user.role };
+  login(username, password) {
+    return request("POST", "/login", { username: username, password: password });
   },
 
   /* ----- Places en temps réel ----- */
-  async getPlaces() {
-    return loadDb().places;
+  getPlaces() {
+    return request("GET", "/places");
   },
 
   /* ----- Réservation ----- */
   async reserve(placeId, username) {
-    const db = loadDb();
-    if (db.places.some(p => p.user === username)) {
-      throw new Error("Vous avez déjà une place réservée ou occupée.");
-    }
-    const place = db.places.find(p => p.id === placeId);
-    if (!place || place.status !== "free") throw new Error("Cette place n'est plus libre.");
-    place.status = "reserved";
-    place.user = username;
-    saveDb(db);
+    await request("POST", "/reserve", { placeId: placeId, username: username });
   },
 
   async cancelReservation(placeId, username) {
-    const db = loadDb();
-    const place = db.places.find(p => p.id === placeId);
-    if (place && place.status === "reserved" && place.user === username) {
-      place.status = "free";
-      place.user = null;
-      saveDb(db);
-    }
+    await request("POST", "/cancel", { placeId: placeId, username: username });
   },
 
-  /* ----- Capteur simulé (le vrai capteur Arduino enverra ça au serveur) -----
+  /* ----- Capteur (bouton « Simuler capteur » ; le vrai capteur Arduino passe par le serveur) -----
      Retourne l'enregistrement d'historique si c'est une sortie, sinon null. */
-  async toggleSensor(placeId) {
-    const db = loadDb();
-    const place = db.places.find(p => p.id === placeId);
-    if (!place) return null;
-
-    let record = null;
-    if (place.status === "occupied") {
-      // Sortie : calcul de la durée et du tarif
-      const end = Date.now();
-      const duration = end - place.since;
-      record = {
-        id: db.nextId++,
-        place: place.number,
-        user: place.user,
-        start: place.since,
-        end: end,
-        duration: duration,
-        cost: computeCost(duration, db.tariff),
-      };
-      db.history.unshift(record);
-      logGate(db, "Sortie : place " + place.number + " libérée (" + place.user + ")");
-      place.status = "free";
-      place.user = null;
-      place.since = null;
-    } else {
-      // Entrée détectée (place libre ou réservée)
-      if (place.status === "free") place.user = "invité";
-      place.status = "occupied";
-      place.since = Date.now();
-      logGate(db, "Entrée détectée : place " + place.number);
-    }
-    saveDb(db);
-    return record;
+  toggleSensor(placeId) {
+    return request("POST", "/sensor/" + placeId);
   },
 
   /* ----- Tarif ----- */
   async getTariff() {
-    return loadDb().tariff;
+    return (await request("GET", "/tariff")).tariff;
   },
 
   async setTariff(value) {
-    const db = loadDb();
-    db.tariff = value;
-    saveDb(db);
+    await request("PUT", "/tariff", { value: value });
   },
 
   /* ----- Gestion des places (admin) ----- */
   async addPlace(number) {
-    const db = loadDb();
-    if (db.places.some(p => p.number.toLowerCase() === number.toLowerCase())) {
-      throw new Error("Ce numéro de place existe déjà.");
-    }
-    db.places.push({ id: db.nextId++, number: number, status: "free", user: null, since: null });
-    saveDb(db);
+    await request("POST", "/places", { number: number });
   },
 
   async deletePlace(id) {
-    const db = loadDb();
-    const place = db.places.find(p => p.id === id);
-    if (place && place.status !== "free") throw new Error("Impossible : la place n'est pas libre.");
-    db.places = db.places.filter(p => p.id !== id);
-    saveDb(db);
+    await request("DELETE", "/places/" + id);
   },
 
   /* ----- Gestion des utilisateurs (admin) ----- */
-  async getUsers() {
-    return loadDb().users;
+  getUsers() {
+    return request("GET", "/users");
   },
 
   async addUser(username, password, role) {
-    const db = loadDb();
-    if (db.users.some(u => u.username === username)) throw new Error("Ce nom existe déjà.");
-    db.users.push({ id: db.nextId++, username: username, password: password, role: role });
-    saveDb(db);
+    await request("POST", "/users", { username: username, password: password, role: role });
   },
 
   async deleteUser(id) {
-    const db = loadDb();
-    db.users = db.users.filter(u => u.id !== id);
-    saveDb(db);
+    await request("DELETE", "/users/" + id);
   },
 
   /* ----- Historique ----- */
-  async getHistory() {
-    return loadDb().history;
+  getHistory() {
+    return request("GET", "/history");
   },
 
   /* ----- Barrière ----- */
-  async getGateLog() {
-    return loadDb().gateLog;
+  getGateLog() {
+    return request("GET", "/gate-log");
   },
 
   // Une voiture arrive à l'entrée : le serveur répond ouvrir (true) ou refuser (false)
   async requestEntry(withReservation) {
-    const db = loadDb();
-    const free = db.places.filter(p => p.status === "free").length;
-    const reserved = db.places.filter(p => p.status === "reserved").length;
-    const allowed = withReservation ? reserved > 0 : free > 0;
-
-    if (allowed) {
-      logGate(db, "Entrée autorisée : barrière ouverte");
-    } else if (withReservation) {
-      logGate(db, "Entrée refusée : aucune réservation");
-    } else {
-      logGate(db, "Entrée refusée : parking complet");
-    }
-    saveDb(db);
-    return allowed;
+    return (await request("POST", "/gate/request", { withReservation: withReservation })).allowed;
   },
 
   async openGateManually() {
-    const db = loadDb();
-    logGate(db, "Ouverture manuelle par l'administrateur");
-    saveDb(db);
+    await request("POST", "/gate/open-manual");
   },
 };
 
